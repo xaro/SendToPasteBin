@@ -1,5 +1,6 @@
 import os
 import re
+import socket
 import sublime
 import sublime_plugin
 import sys
@@ -9,8 +10,10 @@ import threading
 try:
     from urllib.parse import urlencode
     from urllib.request import urlopen
+    from urllib.error import URLError
 except ImportError:
-    from urllib import urlencode, urlopen
+    from urllib import urlencode
+    from urllib2 import URLError, urlopen
 
 ROOT_URL = "https://pastebin.com"
 API_URL = ROOT_URL + "/api/api_post.php"
@@ -146,13 +149,23 @@ class PasteBinApiCall(threading.Thread):
     def run(self):
         sublime.status_message('Sending to PasteBin ...')
 
-        response = urlopen(
-            url=API_URL,
-            data=urlencode(self.call_args).encode('utf8')
-        ).read().decode('utf8')
+        try:
+            response = urlopen(
+                url=API_URL,
+                data=urlencode(self.call_args).encode('utf8')
+            ).read().decode('utf8').strip()
+        except (URLError, socket.error, UnicodeDecodeError) as error:
+            code = getattr(error, 'code', None)
+            detail = 'HTTP {0}'.format(code) if code else 'Could not read the response'
+            sublime.status_message('PasteBin upload failed: ' + detail)
+            return
 
-        url_regex = '(.*//pastebin\.com/)(.*$)'
-        paste_key = re.match(url_regex, response, flags=re.IGNORECASE).group(2)
+        match = re.match(r'^https?://pastebin\.com/([a-z0-9]+)$',
+                         response, flags=re.IGNORECASE)
+        if not match:
+            sublime.status_message('PasteBin upload failed: Expected a paste URL')
+            return
+        paste_key = match.group(1)
 
         if self.settings.get("paste_url_type") == "raw":
             response = ROOT_URL + "/raw/" + paste_key
